@@ -116,7 +116,8 @@ def main():
         logfile = logs.setup_logging()
         log(f"starting Heroic Ratings {APP_VERSION} (data {cfg.DATA_DIR}, log {logfile}, Steam Deck {STEAM_DECK}, "
             f"Game Mode {os.environ.get('XDG_CURRENT_DESKTOP', '').lower() == 'gamescope'}, "
-            f"via Steam {bool(os.environ.get('SteamGameId'))}, IGDB key {bool(igdb_api.twitch_credentials())})")
+            f"via Steam {bool(os.environ.get('SteamGameId'))}, IGDB key {bool(igdb_api.twitch_credentials())}, "
+            f"GPU drawing {os.environ.get('HEROIC_RATINGS_GPU', 'n/a')})")
         state = app_state.State(args.heroic_dir)
         health.HealthMonitor(cfg.LOG_DIR / "health.log", busy=lambda: time.time() < state.busy_until).start()
         state.ops.start()

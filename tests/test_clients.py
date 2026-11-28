@@ -3,6 +3,7 @@ closing the app's hidden Heroic. No network: responses are faked."""
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -149,6 +150,9 @@ class FakeIGDB:
     def search_name(self, title):
         return (3, "Gamma Online", 1.0) if "Gamma" in title else None
 
+    def search_names(self, titles):
+        return {t: self.search_name(t) for t in titles}
+
     def igdb_to_steam(self, ids):
         return {3: 300} if 3 in ids else {}
 
@@ -195,6 +199,71 @@ class TwitchTest(unittest.TestCase):
                 self.assertIn("Twitch didn't accept", igdb_api.test_twitch_credentials()["error"])
             with mock.patch.object(igdb_api.IGDB, "query", lambda self_, e, b: (_ for _ in ()).throw(urllib.error.URLError("dns"))):
                 self.assertIn("Check you're online", igdb_api.test_twitch_credentials()["error"])
+
+
+class TwitchToken(unittest.TestCase):
+    def setUp(self):
+        igdb_api._TOKENS.clear()
+        self.addCleanup(igdb_api._TOKENS.clear)
+        self.issued = []
+
+        def new_token(self_):
+            self.issued.append(1)
+            self_.token, self_.token_expires = f"tok{len(self.issued)}", time.time() + 3600
+        p = mock.patch.object(igdb_api.IGDB, "_new_token", new_token)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def answers(self, *codes):
+        """urlopen that fails with these HTTP codes in turn, then answers []."""
+        codes, auths = list(codes), []
+
+        def urlopen(req, timeout=30):
+            auths.append(req.headers.get("Authorization"))
+            if codes:
+                raise urllib.error.HTTPError(req.full_url, codes.pop(0), "x", {}, None)
+            return FakeResponse(b"[]")
+        return mock.patch("urllib.request.urlopen", urlopen), auths
+
+    def test_one_token_for_every_client_and_a_rejected_one_is_replaced(self):
+        p, auths = self.answers()
+        with p:
+            for _ in range(3):                  # a sync's steps and trailer lookups each make a client
+                igdb_api.IGDB("id", "secret").query("games", "fields id;")
+        self.assertEqual(len(self.issued), 1)
+        p, auths = self.answers(401)
+        with p:
+            igdb_api.IGDB("id", "secret").query("games", "fields id;")
+        self.assertEqual(len(self.issued), 2, "IGDB refused the shared token: a new one")
+        self.assertEqual(auths, ["Bearer tok1", "Bearer tok2"])
+
+
+class IgdbNameSearch(unittest.TestCase):
+    def test_exact_names_in_bulk_and_a_text_search_only_for_the_rest(self):
+        sent = []
+        catalog = [{"id": 1, "name": "Alba: A Wildlife Adventure"}, {"id": 2, "name": "Dredge", "alternative_names": [{"name": "DREDGE"}]},
+                   {"id": 3, "name": "Shadow Tactics: Blades of the Shogun"}]
+
+        def query(self_, endpoint, body):
+            sent.append(body)
+            if body.startswith("fields"):                                   # the exact-name batch
+                names = set(re.findall(r'"([^"]*)"', body.split("|")[0]))
+                return [g for g in catalog if g["name"] in names or any(a["name"] in names for a in g.get("alternative_names", []))]
+            q = re.search(r'search "([^"]*)"', body).group(1)            # a text search
+            return [g for g in catalog if "Shadow" in q and g["id"] == 3]
+        titles = ["Alba - A Wildlife Adventure", "DREDGE", "Shadow Tactics Blades of the Shogun", "Nothing Like It"]
+        titles += [f"Filler {i}" for i in range(60)]
+        with mock.patch.object(igdb_api.IGDB, "query", query):
+            found = igdb_api.IGDB("id", "s").search_names(titles)
+        self.assertEqual(found["Alba - A Wildlife Adventure"][:2], (1, "Alba: A Wildlife Adventure"), "' - ' tried as ': '")
+        self.assertEqual(found["DREDGE"][0], 2, "found by its alternative name")
+        self.assertEqual(found["Shadow Tactics Blades of the Shogun"][0], 3, "not an exact name: the text search finds it")
+        self.assertIsNone(found["Nothing Like It"])
+        exact = [b for b in sent if b.startswith("fields")]
+        self.assertEqual(len(exact), 2, "64 titles: two exact-name requests of up to 50")
+        searched = [re.search(r'search "([^"]*)"', b).group(1) for b in sent if b.startswith("search")]
+        self.assertNotIn("Alba - A Wildlife Adventure", searched)
+        self.assertNotIn("DREDGE", searched)
 
 
 class InstallLocations(unittest.TestCase):

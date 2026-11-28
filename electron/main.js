@@ -25,12 +25,25 @@ let quitting = false;
 
 app.commandLine.appendSwitch("disable-features", "Translate,MediaRouter,HardwareMediaKeyHandling");
 app.commandLine.appendSwitch("disable-http-cache"); // UI is local; keeps updates instant
+const DATA = process.env.HEROIC_RATINGS_DATA || path.join(ROOT, "data");
 // Keep Electron's own state with the app data (the app folder, or ~/.local/share/... for the AppImage).
-app.setPath("userData", path.join(process.env.HEROIC_RATINGS_DATA || path.join(ROOT, "data"), "electron"));
+app.setPath("userData", path.join(DATA, "electron"));
+
+// GPU drawing (Settings → Display): off draws the window on the CPU instead. Electron only
+// decides this at start-up, so a change applies from the next launch. --no-gpu forces it off.
+function gpuWanted() {
+  if (process.argv.includes("--no-gpu") || process.env.HEROIC_RATINGS_NO_GPU === "1") return false;
+  try { return JSON.parse(fs.readFileSync(path.join(DATA, "display.json"), "utf8")).gpu !== false; } catch { return true; }
+}
+const GPU = gpuWanted();
+if (!GPU) {
+  app.disableHardwareAcceleration();
+  app.commandLine.appendSwitch("disable-gpu");
+}
 
 // Log to stderr and to <data>/logs/electron.log (one old file kept), so problems in the
 // window are visible after the fact, e.g. a renderer killed for running out of memory.
-const LOG_FILE = path.join(process.env.HEROIC_RATINGS_DATA || path.join(ROOT, "data"), "logs", "electron.log");
+const LOG_FILE = path.join(DATA, "logs", "electron.log");
 function log(...a) {
   const line = `${new Date().toISOString()} ${a.map(x => (typeof x === "string" ? x : JSON.stringify(x))).join(" ")}`;
   console.error("[heroic-ratings]", ...a);
@@ -82,7 +95,8 @@ function anyPort() {
 async function startBackend() {
   // (A backend left running from an earlier start can't be reused: it has another token.)
   const port = (await portFree(DEFAULT_PORT)) ? DEFAULT_PORT : await anyPort();
-  const env = { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONUNBUFFERED: "1", HEROIC_RATINGS_TOKEN: TOKEN };
+  const env = { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONUNBUFFERED: "1", HEROIC_RATINGS_TOKEN: TOKEN,
+                HEROIC_RATINGS_GPU: GPU ? "on" : "off" };   // what this window started with, for Settings
   delete env.ELECTRON_RUN_AS_NODE;
   if (!env.SSL_CERT_FILE && caBundle()) env.SSL_CERT_FILE = caBundle();
   const py = pythonBin();
@@ -155,7 +169,7 @@ async function createWindow() {
   // "Step aside" for Heroic: leave fullscreen and minimise so Heroic's own windows
   // (its install dialog) are visible. Fullscreen comes back when the player returns.
   let steppedAside = false;
-  log("window ready:", base, WINDOWED ? "windowed" : "fullscreen", `Electron ${process.versions.electron}`);
+  log("window ready:", base, WINDOWED ? "windowed" : "fullscreen", `Electron ${process.versions.electron}`, `GPU drawing ${GPU ? "on" : "off"}`);
   // Paste (keys and secrets are long): the clipboard's text, only for this app's own page,
   // only when it asks (the Paste key), and never logged.
   ipcMain.removeHandler("read-clipboard");

@@ -191,6 +191,7 @@ function scoreTile(g, key) {
     }
     case "reviews": return g.reviews ? { big: fmtCount(g.reviews), cls: "c-plain", label: "Steam reviews" } : null;
     case "year": return g.year ? { big: g.year, cls: "c-plain", label: "Released" } : null;
+    case "size": { const z = gameSize(g); return z ? { big: fmtSize(z.bytes), cls: "c-plain small", label: z.label === "Installed" ? "On disk" : z.label } : null; }
     case "style": return styleTile(g);
   }
   return null;
@@ -249,7 +250,8 @@ function renderDetail(g) {
         <div class="sub">${[g.year, g.devs?.[0]].filter(Boolean).map(esc).join(" · ")}</div>
         <div class="tiles">${tiles.map(t => `<div class="${t.cur ? "cur" : ""}"><b class="${t.cls}">${esc(String(t.big))}</b><small>${esc(t.label || "")}</small></div>`).join("")}</div>
         ${lengthsHTML(g)}
-        <div class="state">${status} · ${esc(g.store)}</div>
+        <div class="state">${status} · ${esc(g.store)}${DECK[g.deck] ? ` · <span class="deck-t ${DECK[g.deck].cls}">Steam Deck ${DECK[g.deck].label}</span>` : ""}${
+          g.controller ? ` · ${g.controller === "full" ? "Full" : "Partial"} controller support` : ""}</div>
       </div>
     </div>
     ${g.desc ? `<p class="desc">${esc(g.desc)}</p>` : ""}

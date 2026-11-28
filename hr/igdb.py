@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -13,6 +14,10 @@ from . import config as cfg
 from . import matching
 from .config import MATCH_THRESHOLD
 from .logs import log
+
+
+_TOKENS: dict[str, tuple[str, float]] = {}      # client ID -> (token, expiry)
+_TOKEN_LOCK = threading.Lock()
 
 
 class IGDB:
@@ -28,6 +33,17 @@ class IGDB:
         self.source_field = "external_game_source"   # newer name; older API used "category"
 
     def _get_token(self):
+        # one token per client ID for the whole run (Twitch's last about two months), shared
+        # by every IGDB client, so syncs and trailer lookups don't each ask for a new one
+        with _TOKEN_LOCK:
+            tok = _TOKENS.get(self.client_id)
+            if tok and time.time() < tok[1]:
+                self.token, self.token_expires = tok
+                return
+            self._new_token()
+            _TOKENS[self.client_id] = (self.token, self.token_expires)
+
+    def _new_token(self):
         q = urllib.parse.urlencode({"client_id": self.client_id, "client_secret": self.client_secret,
                                     "grant_type": "client_credentials"})
         with urllib.request.urlopen(urllib.request.Request(f"{self.TOKEN_URL}?{q}", data=b"", method="POST"),
@@ -49,7 +65,10 @@ class IGDB:
                 with urllib.request.urlopen(req, timeout=30) as r:
                     return json.load(r)
             except urllib.error.HTTPError as e:
-                if e.code == 401 and attempt == 0:
+                if e.code == 401 and attempt == 0:      # expired or revoked: drop the shared one too
+                    with _TOKEN_LOCK:
+                        if _TOKENS.get(self.client_id, (None,))[0] == self.token:
+                            _TOKENS.pop(self.client_id, None)
                     self.token = None
                     continue
                 raise
@@ -98,14 +117,22 @@ class IGDB:
                                            f"& {self.source_field} = 1; limit 500;")
         return {r["game"]: int(r["uid"]) for r in ext if str(r.get("uid", "")).isdigit() and r.get("game")}
 
+    EXACT_BATCH = 50                             # titles per exact-name request
+
+    @staticmethod
+    def _name_forms(title: str) -> list[str]:
+        """The title as IGDB might spell it: as is, "A - B" as "A: B" (and back), without ™ ®."""
+        t = re.sub(r"[™®©]", "", title).strip()
+        forms = [title, t, t.replace(" - ", ": "), re.sub(r":\s+", " - ", t)]
+        return list(dict.fromkeys(f for f in forms if f))
+
     def search_name(self, title: str) -> tuple[int, str, float] | None:
         """Best IGDB match for a title (also checks IGDB's alternative names): (id, name, score)."""
         best, best_sc = None, 0.0
         for q in matching.search_queries(title)[:2]:
             safe = q.replace('"', " ")
             for r in self.query("games", f'search "{safe}"; fields id,name,alternative_names.name; limit 10;'):
-                names = [r.get("name", "")] + [a.get("name", "") for a in r.get("alternative_names") or []]
-                sc = max(max(matching.similarity(title, n), matching.similarity(q, n)) for n in names if n) if any(names) else 0
+                sc = self._score(title, r, q)
                 if sc > best_sc:
                     best, best_sc = r, sc
             if best_sc >= MATCH_THRESHOLD:
@@ -113,6 +140,34 @@ class IGDB:
         if not best or best_sc < MATCH_THRESHOLD:
             return None
         return best["id"], best.get("name", ""), round(best_sc, 3)
+
+    @staticmethod
+    def _score(title: str, row: dict, q: str = "") -> float:
+        names = [row.get("name", "")] + [a.get("name", "") for a in row.get("alternative_names") or []]
+        names = [n for n in names if n]
+        return max((max(matching.similarity(title, n), matching.similarity(q or title, n)) for n in names), default=0)
+
+    def search_names(self, titles: list[str]) -> dict[str, tuple[int, str, float] | None]:
+        """search_name for many titles. IGDB can't run text searches in bulk (its multiquery
+        silently drops them), but it can look up exact names - and alternative names - in bulk:
+        50 titles a request, in a few spellings each. Only titles not found that way get the
+        one-at-a-time text search."""
+        out: dict[str, tuple[int, str, float] | None] = {}
+        for i in range(0, len(titles), self.EXACT_BATCH):
+            chunk = titles[i:i + self.EXACT_BATCH]
+            forms = sorted({f.replace('"', " ") for t in chunk for f in self._name_forms(t)})
+            lst = ",".join(f'"{f}"' for f in forms)
+            rows = self.query("games", f"fields id,name,alternative_names.name; where name = ({lst}) "
+                                       f"| alternative_names.name = ({lst}); limit 500;")
+            for t in chunk:
+                scored = [(self._score(t, r), r) for r in rows]
+                sc, r = max(scored, key=lambda x: x[0], default=(0, None))
+                if r and sc >= MATCH_THRESHOLD:
+                    out[t] = (r["id"], r.get("name", ""), round(sc, 3))
+        for t in titles:
+            if t not in out:
+                out[t] = self.search_name(t)
+        return out
 
     DETAIL_FIELDS = ("name,rating,rating_count,aggregated_rating,aggregated_rating_count,game_modes.name,"
                      "player_perspectives.name,collections.name,franchises.name,similar_games,summary,cover.image_id,"

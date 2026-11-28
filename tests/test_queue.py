@@ -230,7 +230,7 @@ class StartupRace(unittest.TestCase):
 
 
 class SavedQueue(unittest.TestCase):
-    """The queue survives quitting the app (or a crash) and carries on next time."""
+    """The queue survives quitting the app (or a crash) and comes back paused until resumed."""
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = Path(self.tmp.name, "queue.json")
@@ -248,15 +248,32 @@ class SavedQueue(unittest.TestCase):
         with q.lock:
             q.jobs[0]["state"] = "running"     # quit mid-download
         q2 = self.f.queue_obj(self.path)
-        self.assertEqual(q2.resumed, 2)
         self.assertEqual([(j["kind"], j["gid"], j["state"], j["params"]) for j in q2.jobs],
-                         [("install", "legendary:a", "queued", {"path": "/games"}),
-                          ("uninstall", "legendary:old", "queued", {"removePrefix": True})])
+                         [("install", "legendary:a", "held", {"path": "/games"}),
+                          ("uninstall", "legendary:old", "held", {"removePrefix": True})])
+        self.assertEqual([h["title"] for h in q2.held()], ["A", "Old"])
+        self.assertEqual(q2.pending(), 0, "paused jobs don't keep the app busy or block launching")
+        self.assertFalse(q2.step(), "nothing runs until the player resumes")
+        self.assertEqual(self.f.started, [])
+        self.assertEqual(q2.resume_held(True), 2)
         while q2.step():
             pass
         self.assertEqual([j["state"] for j in q2.view()], ["done", "done"])
         self.assertEqual(json.loads(self.path.read_text()), [], "finished jobs aren't resumed again")
-        self.assertEqual(self.f.queue_obj(self.path).resumed, 0)
+        self.assertEqual(self.f.queue_obj(self.path).held(), [])
+
+    def test_dropping_last_times_jobs_and_new_jobs_run_meanwhile(self):
+        q = self.f.queue_obj(self.path)
+        q.add("install", game("a"), {})
+        q.add("install", game("b"), {})
+        q2 = self.f.queue_obj(self.path)
+        q2.add("install", game("c"), {})
+        q2.step()
+        self.assertEqual([s[2] for s in self.f.started], ["legendary:c"], "a new job doesn't wait behind paused ones")
+        self.assertTrue(q2.cancel("legendary:b"), "a paused job can be cancelled")
+        self.assertEqual(q2.resume_held(False), 1)
+        self.assertEqual(q2.jobs, [])
+        self.assertEqual(json.loads(self.path.read_text()), [])
 
     def test_a_job_heroic_already_has_is_followed_not_repeated(self):
         q = self.f.queue_obj(self.path)
@@ -265,6 +282,7 @@ class SavedQueue(unittest.TestCase):
         self.f.finish_after["a"] = 20
         self.f.run = lambda job: {"result": "queued"}  # what the install script answers for a queued game
         q2 = self.f.queue_obj(self.path)
+        q2.resume_held(True)
         q2.step()
         self.assertEqual(q2.view()[0]["state"], "done")
         self.assertEqual(self.f.queue, [])
@@ -278,6 +296,7 @@ class SavedQueue(unittest.TestCase):
         q = self.f.queue_obj(self.path)
         q.add("install", game("a"), {})
         q2 = self.f.queue_obj(self.path).start()
+        q2.resume_held(True)
         time.sleep(0.2)
         self.assertEqual(self.f.started, [], "nothing runs before the library is loaded")
         q2.ready.set()
@@ -316,13 +335,18 @@ class QueueApi(unittest.TestCase):
                          "no launching while the queue would be cut off")
         self.assertTrue(self.srv.post("/api/queue-cancel", {"id": "legendary:alpha"})[1]["ok"])
         self.assertEqual(self.st.ops.pending(), 1)
-        # quitting now and starting again: the install is still queued, and the page is told
+        # quitting now and starting again: the install is kept, paused, and the page is asked about it
         st2 = self.sb.state()
-        self.assertEqual([j["gid"] for j in st2.ops.jobs], ["legendary:beta"])
+        self.assertEqual([(j["gid"], j["state"]) for j in st2.ops.jobs], [("legendary:beta", "held")])
         srv2 = Server(st2)
         try:
             with mock.patch.object(heroic_ctl, "heroic_downloads", lambda d: {"running": False}):
-                self.assertEqual(srv2.post("/api/downloads")[1]["resumed"], 1)
+                d = srv2.post("/api/downloads")[1]
+                self.assertEqual([(h["id"], h["kind"]) for h in d["held"]], [("legendary:beta", "install")])
+                self.assertEqual(d["jobs"][0]["state"], "held")
+                self.assertEqual(srv2.post("/api/queue-resume", {"resume": True})[1]["count"], 1)
+                self.assertEqual(srv2.post("/api/downloads")[1]["held"], [])
+                self.assertEqual(st2.ops.jobs[0]["state"], "queued")
         finally:
             srv2.close()
 

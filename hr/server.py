@@ -19,6 +19,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 
 from . import config as cfg
+from . import display
 from . import health
 from . import heroic as heroic_ctl
 from . import igdb as igdb_api
@@ -202,7 +203,15 @@ def make_handler(state: State, on_quit, token: str | None = None):
             if path == "/api/settings":
                 return self._json({"ok": True, "twitch": igdb_api.twitch_settings(), "version": APP_VERSION,
                                    "updates": state.updates.view(), "heroic": heroic_ctl.compatibility(),
-                                   "steam_key": steam_apps.key_settings()})
+                                   "steam_key": steam_apps.key_settings(), "display": display.settings()})
+            if path == "/api/settings/display":
+                if body.get("gpu") not in (True, False):
+                    return self._json({"error": "bad-request"}, 400)
+                r = display.set_gpu(body["gpu"])
+                log("GPU drawing", "on" if body["gpu"] else "off", "from the next launch")
+                return self._json({"ok": True, "display": r})
+            if path == "/api/queue-resume":
+                return self._json({"ok": True, "count": state.ops.resume_held(body.get("resume") is True)})
             if path == "/api/update-install":
                 return self._json(state.updates.start_install())
             if path == "/api/settings/updates":
@@ -243,7 +252,7 @@ def make_handler(state: State, on_quit, token: str | None = None):
             if path == "/api/downloads":
                 d = heroic_ctl.heroic_downloads(state.heroic)
                 d["jobs"] = state.ops.view()
-                d["resumed"] = state.ops.resumed
+                d["held"] = state.ops.held()
                 if d.get("queue") or d.get("uninstalling") or state.ops.pending():
                     state.mark_busy()
                 return self._json(d)

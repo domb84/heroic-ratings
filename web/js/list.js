@@ -12,6 +12,7 @@ function buildView(keepId) {
     (!S.hideUnrated || g.rating != null || g.percent != null) &&
     (!STYLES[S.style] || (g.modes || []).includes(STYLES[S.style])) &&
     (!PERSPECTIVES[S.persp] || (g.persp || []).includes(PERSPECTIVES[S.persp])) &&
+    DECK_FILTERS[S.deck](g) && PAD_FILTERS[S.pad](g) &&
     (!q || norm(g.title).includes(q) || norm(g.steam_name || "").includes(q)));
   v.sort((a, b) => {
     const x = sort.get(a), y = sort.get(b);
@@ -51,9 +52,11 @@ function rowEl(g) {
 function rowHTML(g) {
   const dl = downloadText(g);
   const badge = dl ? `<span class="badge dl">${esc(dl)}</span>` : g.installed ? '<span class="badge inst">Installed</span>' : "";
+  const d = DECK[g.deck];
+  const deck = d ? `<span class="deck ${d.cls}" title="Steam Deck: ${d.label}">${d.icon}</span>` : "";
   return `<div class="row" data-id="${esc(g.id)}">
     ${g.art ? `<img loading="lazy" decoding="async" src="${esc(img(g.art, 120))}" alt="">` : '<div class="noimg"></div>'}
-    <div class="t"><div class="name">${esc(g.title)}</div>${badge}</div>
+    <div class="t"><div class="name">${esc(g.title)}</div>${deck}${badge}</div>
     <div class="score"></div>
   </div>`;
 }
@@ -79,6 +82,10 @@ function sortValue(g, key = SORTS[S.sortIdx].key) {
     }
     case "year":
       return g.year ? { big: String(g.year), cls: "c-plain", label: "Released" } : none("Release date unknown");
+    case "size": {
+      const z = gameSize(g);
+      return z ? { big: fmtSize(z.bytes), cls: "c-plain small", label: z.label } : none("Size unknown");
+    }
     default: // Rating (and Title, which has no number of its own)
       if (g.percent != null && g.rating != null) return { big: Math.round(g.rating), cls: scoreClass(g.rating), label: g.label };
       if (g.critic != null) return { big: String(g.critic), cls: scoreClass(g.critic), label: critLabel(g) };
@@ -101,6 +108,8 @@ function renderAll() {
   if (S.hideUnrated) f.push("Rated only");
   if (S.style !== "Any") f.push(S.style);
   if (S.persp !== "Any") f.push(S.persp);
+  if (S.deck !== "Any") f.push(S.deck === "Hide unsupported" ? "Deck: no unsupported" : "Deck: " + S.deck.toLowerCase());
+  if (S.pad !== "Any") f.push(S.pad === "Full" ? "Full controller" : "Controller");
   $("chipFilters").textContent = f.join(" · ");
   $("count").textContent = `${S.view.length} / ${S.games.length} games`;
 

@@ -234,6 +234,14 @@ class GameView(unittest.TestCase):
 
     def test_videos_steam_only_without_igdb_key(self):
         vs = self.st.videos_for("legendary:alpha")
+        self.assertEqual(vs, [{"src": "steam", "name": "Launch Trailer",
+                               "thumb": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1/t.jpg",
+                               "url": "https://video.akamai.steamstatic.com/store_trailers/100/1/v.m3u8"}])
+        self.assertEqual(sum(1 for c in self.st.steam.calls if c[0] == "get"), 0, "came with the reviews: no request")
+        # reviews saved before trailers came with them: one request of its own, then cached for a month
+        self.st.cache["steam"]["100"].pop("movies")
+        self.st.cache.get("videos", {}).clear()
+        vs = self.st.videos_for("legendary:alpha")
         self.assertEqual(vs, [{"src": "steam", "name": "Launch Trailer", "thumb": "t.jpg", "url": "v.m3u8"}])
         self.st.videos_for("legendary:alpha")
         self.assertEqual(sum(1 for c in self.st.steam.calls if c[0] == "get"), 1, "cached for a month")
@@ -371,7 +379,7 @@ class Api(unittest.TestCase):
 
     def test_downloads_mark_busy_only_when_heroic_is_working(self):
         heroic_ctl.heroic_downloads = lambda d: {"running": False}
-        self.assertEqual(self.srv.post("/api/downloads")[1], {"running": False, "jobs": [], "resumed": 0})
+        self.assertEqual(self.srv.post("/api/downloads")[1], {"running": False, "jobs": [], "held": []})
         self.assertLess(self.st.busy_until, time.time())
         heroic_ctl.heroic_downloads = lambda d: {"running": True, "queue": [{"appName": "beta", "runner": "legendary"}], "uninstalling": []}
         self.srv.post("/api/downloads")

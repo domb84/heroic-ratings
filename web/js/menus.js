@@ -60,7 +60,7 @@ function modalInput(a) {
 
   if (m.kind === "confirm") {
     if (a === "a") { closeModal(); m.onYes(); }
-    else if (a === "b" || a === "start") closeModal();
+    else if (a === "b" || a === "start") { closeModal(); m.onNo?.(); }
     return;
   }
   const items = m.items();
@@ -121,6 +121,7 @@ function openMenu() {
   const unmatched = S.games.filter(x => !x.appid && !x.extra && !x.override).length;
   const storesPresent = STORES.filter(s => s === "All" || S.games.some(x => x.store === s));
   const refilter = () => { savePrefs(); buildView(S.view[S.sel]?.id); };
+  const paused = Object.values(S.downloads).filter(d => d.held).length;
   openModal({
     title: "Menu", kind: "list menu",
     hint: `<span>◀ ▶ change</span><span><span class="btn a">A</span>Select</span><span><span class="btn b">B</span>Close</span>`,
@@ -129,7 +130,7 @@ function openMenu() {
         ...(!g.extra && !g.steam_appid ? [{ label: `Steam match for “${g.title}”…`, value: g.appid ? (g.override ? "set by you" : "app " + g.appid) : "none",
                           activate: () => matchFlow(g, g.title) }] : []),
         ...(g.installed && g.managed !== false && !S.downloads[g.id] ? [{ label: `Uninstall “${g.title}”`, activate: () => { closeModal(); uninstallFlow(g); } }] : []),
-        ...(S.downloads[g.id]?.queued ? [{ label: `Cancel queued ${S.downloads[g.id].kind} of “${g.title}”`, activate: () => cancelQueued(g) }] : []),
+        ...(S.downloads[g.id]?.queued ? [{ label: `Cancel ${S.downloads[g.id].held ? "paused" : "queued"} ${S.downloads[g.id].kind} of “${g.title}”`, activate: () => cancelQueued(g) }] : []),
       ] : [];
       return [
         ...(game.length ? [{ heading: true, label: "Selected game" }, ...game] : []),
@@ -137,6 +138,8 @@ function openMenu() {
         { label: "Store", value: S.store, change: d => { S.store = cycle(storesPresent, S.store, d); refilter(); } },
         { label: "Installed only", value: S.installedOnly ? "On" : "Off", change: () => { S.installedOnly = !S.installedOnly; refilter(); } },
         { label: "Hide unrated games", value: S.hideUnrated ? "On" : "Off", change: () => { S.hideUnrated = !S.hideUnrated; refilter(); } },
+        { label: "Steam Deck", value: S.deck, change: d => { S.deck = cycle(Object.keys(DECK_FILTERS), S.deck, d); refilter(); } },
+        { label: "Controller support", value: S.pad, change: d => { S.pad = cycle(Object.keys(PAD_FILTERS), S.pad, d); refilter(); } },
         ...(document.body.classList.contains("lengths") ? [
           { label: "Play style", value: S.style, change: d => { S.style = cycle(Object.keys(STYLES), S.style, d); refilter(); } },
           { label: "Perspective", value: S.persp, change: d => { S.persp = cycle(Object.keys(PERSPECTIVES), S.persp, d); refilter(); } },
@@ -145,6 +148,7 @@ function openMenu() {
         ...(unmatched ? [{ label: `Match unmatched games (${unmatched})`, activate: rematchUnmatched }] : []),
         { label: "Refresh", activate: () => { api("/api/refresh", {}); closeModal(); toast("Refreshing…"); } },
         { heading: true, label: "App" },
+        ...(paused ? [{ label: `Resume paused queue (${paused})`, activate: () => { closeModal(); resumeQueue(true); } }] : []),
         ...(S.update ? [{ label: S.update.can_install ? `Update to ${S.update.version}` : `Update ${S.update.version} is out…`,
                           value: S.update.can_install ? updateValue(S.update) : undefined,
                           activate: () => S.update.can_install ? updateFlow(S.update) : openSettings() }] : []),

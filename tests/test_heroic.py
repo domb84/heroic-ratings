@@ -115,6 +115,30 @@ class Adapters(unittest.TestCase):
             self.assertEqual({g["store"] for g in games}, {"Epic"})
             self.assertIn("legendaryConfig/legendary/installed.json", Heroic2().watched_files())
 
+    def test_install_sizes_from_each_store(self):
+        from hr import util
+        self.assertEqual(util.parse_size("5.94 GiB"), int(5.94 * 1024 ** 3))
+        self.assertEqual(util.parse_size("774.01 MiB"), int(774.01 * 1024 ** 2))
+        self.assertEqual(util.parse_size(123456), 123456)
+        for unknown in ("0", 0, "", None, "big", True):
+            self.assertIsNone(util.parse_size(unknown), unknown)
+        with Sandbox(synced_cache()) as sb:
+            h = sb.heroic
+            sb.installed_file.write_text(json.dumps({"alpha": {"install_size": 3 * 1024 ** 3}, "beta": {}}))
+            (h / "gog_store").mkdir()
+            (h / "gog_store/installed.json").write_text(json.dumps({"installed": [{"appName": "1207", "install_size": "1.5 GiB"}]}))
+            (h / "nile_config/nile").mkdir(parents=True)
+            (h / "nile_config/nile/installed.json").write_text(json.dumps([{"id": "amzn1", "size": 2048}, {"id": "amzn2"}]))
+            self.assertEqual(Heroic2().installed_sizes(h), {"legendary:alpha": 3 * 1024 ** 3, "gog:1207": int(1.5 * 1024 ** 3),
+                                                            "nile:amzn1": 2048})
+            # the library entry's size is the fallback; games that aren't installed have none
+            lib = json.loads((h / "store_cache/legendary_library.json").read_text())
+            for e in lib["library"]:
+                e["install"] = {"install_size": "750 MiB" if e["app_name"] == "beta" else "9 GiB"}
+            (h / "store_cache/legendary_library.json").write_text(json.dumps(lib))
+            sizes = {g["app_name"]: g["size"] for g in library.load_library(h)}
+            self.assertEqual(sizes, {"alpha": 3 * 1024 ** 3, "beta": 750 * 1024 ** 2, "gamma": None, "ued": None})
+
 
 class SteamGamesFromHeroic(unittest.TestCase):
     def test_matched_by_app_id_without_searching(self):
@@ -249,6 +273,12 @@ class Contract(unittest.TestCase):
                           cfg_call["config"]["other"]), ("beta", "/w/wine", "/p/Bravo Racer Deluxe", 1))
         self.assertEqual(calls[1][1], {"appName": "beta", "runner": "legendary", "path": "/games", "platformToInstall": "Windows",
                                        "installDlcs": ["beta_dlc"], "installLanguage": "fr", "hasGameInfo": True})
+
+        # left in Heroic's saved queue but not running (Heroic restarted with --no-gui): started, not re-added
+        self.window(p, "window.dmState = 'idle'; true")
+        self.assertEqual(heroic_ctl.install_with_options("legendary", "beta", choice, p), {"result": "queued"})
+        self.assertEqual([c[0] for c in self.window(p, "window.calls")], ["writeConfig", "install", "resumeCurrentDownload"])
+        self.assertEqual(heroic_ctl.heroic_downloads(p)["state"], "running")
 
         # progress, in our shape
         d = heroic_ctl.heroic_downloads(p)

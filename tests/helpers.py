@@ -30,7 +30,11 @@ STEAM_ITEMS = {
           "reviews": {"summary_filtered": {"percent_positive": 95, "review_count": 20000, "review_score_label": "Overwhelmingly Positive"}},
           "tags": [{"tagid": 19, "weight": 9}, {"tagid": 21, "weight": 5}],
           "basic_info": {"short_description": "An adventure.", "developers": [{"name": "Alpha Studio"}]},
-          "release": {"steam_release_date": 1577836800}},
+          "release": {"steam_release_date": 1577836800},
+          "trailers": {"highlights": [{"trailer_name": "Launch Trailer", "screenshot_medium": "1/t.jpg",
+                                       "adaptive_trailers": [{"encoding": "dash_h264", "cdn_path": "100/1/dash.mpd"},
+                                                             {"encoding": "hls_h264", "cdn_path": "100/1/v.m3u8"}]}],
+                       "other_trailers": [{"trailer_name": "No HLS", "adaptive_trailers": []}]}},
     200: {"appid": 200, "success": 1, "name": "Bravo Racer",
           "reviews": {"summary_filtered": {"percent_positive": 70, "review_count": 300, "review_score_label": "Mostly Positive"}},
           "tags": [{"tagid": 699, "weight": 9}], "basic_info": {}, "release": {}},
@@ -106,6 +110,11 @@ class Sandbox:
         self.installed_file = self.heroic / "legendaryConfig/legendary/installed.json"
         self.installed_file.write_text(json.dumps({"alpha": {}}))
         self.saved = {k: getattr(cfg, k) for k in self.PATCH}
+        # Steam's own protocol (product info): faked, set .steam_info = {appid: appinfo} per test
+        from hr import steam_cm
+        self._cm_fetch, self.steam_info, self.cm_calls = steam_cm.fetch, {}, []
+        steam_cm.fetch = lambda appids, timeout=20: (self.cm_calls.append(list(appids)),
+                                                    {a: self.steam_info[a] for a in appids if a in self.steam_info})[1]
         cfg.DATA_DIR = self.data
         cfg.CACHE_FILE = self.data / "cache.json"
         cfg.OVERRIDES_FILE = self.data / "overrides.json"
@@ -123,6 +132,8 @@ class Sandbox:
         return st
 
     def __exit__(self, *exc):
+        from hr import steam_cm
+        steam_cm.fetch = self._cm_fetch
         for k, v in self.saved.items():
             setattr(cfg, k, v)
         self.tmp.cleanup()

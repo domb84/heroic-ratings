@@ -15,8 +15,10 @@ from .logs import log, log_error
 # previous one has finished (an install when its download has left Heroic's queue, an
 # uninstall when Heroic stops reporting it). A failed job doesn't hold up the rest.
 # The waiting and running jobs are saved to queue.json, so quitting (or a crash) doesn't lose
-# them: they run again next time. That's safe because the jobs are idempotent - installing a
-# game Heroic is already downloading just follows that download, and uninstalling a game
+# them. Next time they come back paused ("held") until the player says to carry on: a big
+# download starting by itself on every launch is unwelcome, worst of all if something about
+# it is what made the Deck stop. Resuming is safe because the jobs are idempotent - installing
+# a game Heroic is already downloading just follows that download, and uninstalling a game
 # that's gone counts as done.
 
 class OpQueue:
@@ -33,10 +35,10 @@ class OpQueue:
         self.wake = threading.Event()
         self.ready = threading.Event()      # set once the library is loaded (resumed jobs need it)
         self.seq = 0
-        self.resumed = self._load()
+        self._load()
 
     # -- saving
-    def _load(self) -> int:
+    def _load(self):
         saved = util.read_json(self.path, []) if self.path else []
         keys = ("kind", "gid", "title", "runner", "app_name", "params")
         for j in saved if isinstance(saved, list) else []:
@@ -46,10 +48,10 @@ class OpQueue:
             if any(x["gid"] == j["gid"] for x in self.jobs):
                 continue
             self.seq += 1
-            self.jobs.append({**{k: j[k] for k in keys}, "n": self.seq, "state": "queued", "added": j.get("added", 0)})
+            self.jobs.append({**{k: j[k] for k in keys}, "n": self.seq, "state": "held", "added": j.get("added", 0)})
         if self.jobs:
-            log(f"resuming {len(self.jobs)} queued job(s):", ", ".join(f"{j['kind']} {j['title']}" for j in self.jobs))
-        return len(self.jobs)
+            log(f"{len(self.jobs)} job(s) from last time, paused until resumed:",
+                ", ".join(f"{j['kind']} {j['title']}" for j in self.jobs))
 
     def _save(self):
         """Call with the lock held."""
@@ -79,16 +81,38 @@ class OpQueue:
     def cancel(self, gid: str) -> bool:
         with self.lock:
             for j in self.jobs:
-                if j["gid"] == gid and j["state"] == "queued":
+                if j["gid"] == gid and j["state"] in ("queued", "held"):
                     self.jobs.remove(j)
                     self._save()
                     log("cancelled queued", j["kind"], j["title"])
                     return True
         return False
 
-    def pending(self) -> int:
+    def held(self) -> list[dict]:
+        """Jobs from last time that wait for the player to resume them."""
         with self.lock:
-            return len(self.jobs)
+            return [{"id": j["gid"], "kind": j["kind"], "title": j["title"]} for j in self.jobs if j["state"] == "held"]
+
+    def resume_held(self, go: bool) -> int:
+        """go: run last time's jobs now; otherwise drop them. Returns how many."""
+        with self.lock:
+            held = [j for j in self.jobs if j["state"] == "held"]
+            for j in held:
+                if go:
+                    j["state"] = "queued"
+                else:
+                    self.jobs.remove(j)
+            self._save()
+        if held:
+            log("resuming" if go else "dropped", len(held), "job(s) from last time")
+        if go:
+            self.wake.set()
+        return len(held)
+
+    def pending(self) -> int:
+        """Jobs waiting or running (not counting paused ones from last time)."""
+        with self.lock:
+            return sum(j["state"] != "held" for j in self.jobs)
 
     def view(self) -> list[dict]:
         """For the UI: queued/running jobs with their position, plus recent results."""
@@ -104,7 +128,7 @@ class OpQueue:
     def step(self) -> bool:
         """Run the next job to completion. Returns False if there was nothing to do."""
         with self.lock:
-            job = self.jobs[0] if self.jobs else None
+            job = next((j for j in self.jobs if j["state"] == "queued"), None)
             if job:
                 job["state"] = "running"
         if not job:

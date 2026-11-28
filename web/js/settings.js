@@ -6,8 +6,8 @@
 // here are only sent when saved, after Twitch has accepted them.
 const settingsDraft = { client_id: "", client_secret: "", steam_key: "" };
 async function openSettings(sel = 0) {
-  let st, upd, sk;
-  try { ({ twitch: st, updates: upd, steam_key: sk } = await api("/api/settings", {})); } catch { toast("Couldn't load settings", 3000); return; }
+  let st, upd, sk, disp;
+  try { ({ twitch: st, updates: upd, steam_key: sk, display: disp } = await api("/api/settings", {})); } catch { toast("Couldn't load settings", 3000); return; }
   const fromEnv = st.source === "env";
   const draftSet = settingsDraft.client_id || settingsDraft.client_secret;
   const u = upd.available;
@@ -37,6 +37,8 @@ async function openSettings(sel = 0) {
     ]),
     ...(st.set && !draftSet ? [{ label: "Test IGDB connection", activate: testTwitch }] : []),
     ...(st.set || fromEnv ? [] : [{ info: true, label: "Optional: adds critic scores, play times and videos. Free key from dev.twitch.tv/console." }]),
+    { heading: true, label: "Display" },
+    { label: "GPU drawing", value: (disp.gpu ? "On" : "Off") + (disp.restart ? " · after restart" : ""), activate: () => toggleGpu(!disp.gpu) },
   ];
   if (!sel) sel = items().findIndex(i => !i.info && !i.heading);   // start on the first thing you can change
   openModal({ kind: "list settings", title: "Settings", hint: "A select · B close", items, sel });
@@ -85,6 +87,17 @@ function updateFlow(u) {
     else toast(`Can't update from here (${r.error})`, 5000);
   }, html: `Download <b>Heroic Ratings ${esc(u.version)}</b>${mb} and replace this one?
     <div class="note">It's checked against the release's checksum before anything is replaced. Your library, ratings, queue and settings are kept. You restart the app when it's done.</div>` });
+}
+// GPU drawing off draws the window on the CPU: a test for graphics-driver crashes. Electron
+// only decides this at start-up, so the change applies from the next launch.
+async function toggleGpu(on) {
+  const back = S.modal.sel;
+  let r;
+  try { r = await api("/api/settings/display", { gpu: on }); } catch { toast("Couldn't change it", 3000); return; }
+  if (!r.display.restart) { openSettings(back); return; }
+  openModal({ kind: "confirm", yes: "Quit now", onYes: quit, onNo: () => openSettings(back),
+    html: `GPU drawing will be <b>${on ? "on" : "off"}</b> from the next start.
+      <div class="note">Quit, then start Heroic Ratings again to use it.${on ? "" : " Trailers play on the CPU, so they may stutter."}</div>` });
 }
 async function toggleUpdates(on) {
   const back = S.modal.sel;

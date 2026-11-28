@@ -40,6 +40,11 @@ class HeroicAdapter:
         """"runner:app_name" of every installed game."""
         raise NotImplementedError
 
+    def installed_sizes(self, heroic_dir: Path) -> dict[str, int]:
+        """"runner:app_name" -> size on disk in bytes, where the store's files say.
+        (The library entries' install.install_size is the fallback.)"""
+        return {}
+
     def watched_files(self) -> list[str]:
         """Files (relative to Heroic's config folder) that change when the library or
         installed games change: the app re-reads the library when one does."""

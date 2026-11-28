@@ -73,11 +73,28 @@ class Steam:
             "ids": [{"appid": a} for a in appids],
             "context": {"language": "english", "country_code": "US"},
             "data_request": {"include_reviews": True, "include_tag_count": 20,
-                             "include_basic_info": True, "include_release": True},
+                             "include_basic_info": True, "include_release": True,
+                             "include_trailers": True},     # saves a request per game for its trailer
         }
         d = self.get("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/",
                      {"input_json": json.dumps(payload)}, timeout=40)
         return d.get("response", {}).get("store_items", [])
+
+    @staticmethod
+    def trailers(item: dict) -> list[dict]:
+        """A GetItems item's trailers, as the app stores them: name, thumbnail, HLS stream, highlight."""
+        tr = item.get("trailers") or {}
+        out = []
+        for key in ("highlights", "other_trailers"):
+            for t in tr.get(key) or []:
+                hls = next((a.get("cdn_path") for a in t.get("adaptive_trailers") or [] if a.get("encoding") == "hls_h264"), None)
+                if not hls:
+                    continue
+                thumb = t.get("screenshot_medium")
+                out.append({"name": t.get("trailer_name") or "Trailer", "highlight": key == "highlights",
+                            "hls": "https://video.akamai.steamstatic.com/store_trailers/" + hls,
+                            "thumb": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/" + thumb if thumb else None})
+        return out
 
     def tag_names(self) -> dict[str, str]:
         d = self.get("https://api.steampowered.com/IStoreService/GetTagList/v1/", {"language": "english"})

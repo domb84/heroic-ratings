@@ -12,6 +12,7 @@ import logging
 import os
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from helpers import Sandbox, Server, synced_cache, cfg, logs, util, library, matching, steam_api, wikidata, igdb_api, heroic_ctl, ops, health, app_state, server  # noqa: F401
@@ -82,6 +83,41 @@ class Interface(unittest.TestCase):
                 row = self.ev("document.querySelector('.row.sel .score .pct').textContent")
                 tile = self.ev("document.querySelector('#detail .tiles div.cur b').textContent")
                 self.assertEqual(row, tile, f"sort {i}, {title}")
+
+    def test_sort_by_install_size(self):
+        self.ev("""S.games.forEach(g => { if (g.title === 'Bravo Racer') Object.assign(g, {installed: true, size: 750 * 1024 ** 2});
+                                     if (g.title === 'Alpha Quest') Object.assign(g, {installed: true, size: 41.92 * 1024 ** 3}); });
+                   setSort(SORTS.findIndex(s => s.key === 'size'))""")
+        self.assertEqual(self.rows()[:2], ["Alpha Quest", "Bravo Racer"], "biggest first, games not installed last")
+        self.assertEqual(self.ev("[...document.querySelectorAll('.row .score .pct')].slice(0, 3).map(p => p.textContent)"),
+                         ["41.9 GB", "750 MB", "—"])
+        self.ev("setSort(0)")
+
+    def test_steam_deck_badge_and_filters(self):
+        self.ev("""S.games.forEach(g => Object.assign(g, {deck: {'Alpha Quest': 3, 'Bravo Racer': 2, 'Gamma Online': 1}[g.title],
+                   controller: {'Alpha Quest': 'full', 'Bravo Racer': 'partial'}[g.title]})); rowCache.clear(); buildView()""")
+        marks = self.ev("Object.fromEntries([...document.querySelectorAll('.row')].map(r => [r.querySelector('.name').textContent, r.querySelector('.deck')?.title || '']))")
+        self.assertEqual(marks, {"Alpha Quest": "Steam Deck: Verified", "Bravo Racer": "Steam Deck: Playable",
+                                 "Gamma Online": "Steam Deck: Unsupported", "Unreal Editor": ""})
+        self.ev("select(S.view.findIndex(g => g.title === 'Alpha Quest'), true)")
+        self.assertIn("Steam Deck Verified · Full controller support", self.ev("document.querySelector('#detail .state').textContent"))
+        self.ev("openMenu()")
+        deck = "S.modal.items().findIndex(i => i.label === 'Steam Deck')"
+        self.ev(f"S.modal.sel = {deck}; input('right')")                     # Any -> Verified
+        self.assertEqual(self.rows(), ["Alpha Quest"])
+        self.ev("input('right')")                                             # -> Playable or better
+        self.assertEqual(sorted(self.rows()), ["Alpha Quest", "Bravo Racer"])
+        self.ev("input('right')")                                             # -> Hide unsupported (unknown stays)
+        self.assertEqual(sorted(self.rows()), ["Alpha Quest", "Bravo Racer", "Unreal Editor"])
+        self.assertIn("Deck: no unsupported", self.ev("$('chipFilters').textContent"))
+        self.ev("input('right')")                                             # -> Any
+        pad = "S.modal.items().findIndex(i => i.label === 'Controller support')"
+        self.ev(f"S.modal.sel = {pad}; input('right')")                       # Full
+        self.assertEqual(self.rows(), ["Alpha Quest"])
+        self.ev("input('right')")                                             # Full or partial
+        self.assertEqual(sorted(self.rows()), ["Alpha Quest", "Bravo Racer"])
+        self.ev("input('right'); closeModal()")
+        self.assertEqual(len(self.rows()), 4)
 
     def test_tiles_show_each_score_once_with_counts(self):
         self.ev("setSort(0); select(S.view.findIndex(g => g.title === 'Alpha Quest'), true)")
@@ -549,15 +585,47 @@ class Interface(unittest.TestCase):
         finally:
             self.state.updates = old
 
-    def test_resumed_queue_is_announced_once(self):
-        self.page.route("**/api/downloads", lambda route: route.fulfill(json={"running": False, "jobs": [], "resumed": 2}))
-        self.ev("pollDownloads()")
-        self.page.wait_for_function("$('toast').textContent.startsWith('Resuming 2 queued jobs')")
-        self.ev("$('toast').textContent = ''")
-        self.ev("pollDownloads()")
+    def test_last_times_queue_waits_to_be_resumed(self):
+        held = [{"id": "legendary:beta", "kind": "install", "title": "Bravo Racer"}]
+        jobs = [{"id": "legendary:beta", "kind": "install", "state": "held", "position": 1}]
+        posted = []
+        self.page.route("**/api/downloads", lambda route: route.fulfill(json={"running": False, "jobs": jobs, "held": held}))
+        self.page.route("**/api/queue-resume", lambda route: (posted.append(route.request.post_data_json),
+                                                              route.fulfill(json={"ok": True, "count": 1})))
+        self.ev("S.heldAsked = false; closeModal(); void pollDownloads()")
+        self.page.wait_for_function("S.modal && S.modal.kind === 'confirm'")
+        self.assertIn("Bravo Racer", self.ev("els.modal.textContent"))
+        self.ev("input('b')")                                    # not now: stays paused, not asked again
+        self.page.wait_for_function("S.downloads['legendary:beta']?.held")
+        self.assertEqual(self.ev("downloadText(S.games.find(g => g.id === 'legendary:beta'))"), "Paused")
+        self.ev("void pollDownloads()")
         self.page.wait_for_timeout(300)
-        self.assertEqual(self.ev("$('toast').textContent"), "")
+        self.assertFalse(self.ev("!!S.modal"), "asked once per run")
+        self.ev("openMenu()")
+        labels = self.ev("S.modal.items().map(i => i.label)")
+        self.assertIn("Resume paused queue (1)", labels)
+        self.ev("S.modal.sel = S.modal.items().findIndex(i => i.label === 'Resume paused queue (1)'); input('a')")
+        self.page.wait_for_function("$('toast').textContent.startsWith('Resuming 1 job')")
+        self.assertEqual(posted[-1], {"resume": True})
         self.page.unroute("**/api/downloads")
+        self.page.unroute("**/api/queue-resume")
+        self.ev("S.downloads = {}")
+
+    def test_gpu_drawing_setting_applies_after_a_restart(self):
+        with mock.patch.dict(os.environ, {"HEROIC_RATINGS_GPU": "on"}):
+            self.ev("openSettings()")
+            self.page.wait_for_function("S.modal && S.modal.title === 'Settings'")
+            gpu = "S.modal.items().find(i => i.label === 'GPU drawing')"
+            self.assertEqual(self.ev(gpu + ".value"), "On")
+            self.ev("S.modal.sel = S.modal.items().findIndex(i => i.label === 'GPU drawing'); input('a')")
+            self.page.wait_for_function("S.modal && S.modal.kind === 'confirm'")
+            self.assertIn("next start", self.ev("els.modal.textContent"))
+            self.assertFalse(json.loads((cfg.DATA_DIR / "display.json").read_text())["gpu"])
+            self.ev("input('b')")                                # not now: back to settings, marked pending
+            self.page.wait_for_function(f"S.modal && S.modal.title === 'Settings' && {gpu}.value === 'Off · after restart'")
+            self.ev("S.modal.sel = S.modal.items().findIndex(i => i.label === 'GPU drawing'); input('a')")   # back on: matches what's running
+            self.page.wait_for_function(f"S.modal && S.modal.title === 'Settings' && {gpu}.value === 'On'")
+            self.ev("closeModal()")
 
     # ------------------------------------------------------------ Heroic support
     def test_unsupported_heroic_is_explained_up_front(self):

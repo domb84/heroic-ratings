@@ -28,7 +28,8 @@ Close Heroic completely first.
 - [ ] Each job starts only after the previous one has finished; the first install shows progress, then *Installed*.
 - [ ] After the install, the app asks you to restart Steam.
 - [ ] **Menu → Quit** while something is running asks *Heroic is still working … Quit anyway?*; **B** keeps it running.
-- [ ] Quit with jobs still queued, open the app again: it says *Resuming N queued jobs* and runs them.
+- [ ] Quit with jobs still queued, open the app again: it asks to carry on; **Not now** leaves them *Paused* (nothing downloads), **Resume paused queue** in the menu runs them.
+- [ ] Settings → Display → GPU drawing Off: asks to quit; after starting again `logs/electron.log` says *GPU drawing off* and trailers still play.
 - [ ] Uninstall a game: it works **on the first try**, and the row goes from *Uninstalling…* straight to not installed.
 
 ## Launching

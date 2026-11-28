@@ -98,6 +98,7 @@ main { flex: 1; display: flex; min-height: 0; }
 .row .sub .inst { color: #7bd88f; }
 .score { text-align: right; line-height: 1.1; }
 .score .pct { font-size: 1.3rem; font-weight: 700; }
+.score .pct.small { font-size: 1.05rem; white-space: nowrap; }
 .score .lbl { font-size: 0.68rem; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .meta {
   justify-self: end; width: 2.3rem; height: 2.3rem; border-radius: 0.35rem;
@@ -243,6 +244,12 @@ footer > span { display: flex; align-items: center; gap: 0.35rem; }
 .row .name { min-width: 0; }
 .row .badge { flex: none; font-size: .66rem; padding: .05rem .4rem; border-radius: 999px; background: var(--panel2); }
 .row .badge.inst { color: #7bd88f; } .row .badge.dl { color: var(--accent); }
+/* Steam Deck compatibility: a small round mark on the row, words in the details */
+.row .deck { flex: none; width: 1.05rem; height: 1.05rem; border-radius: 50%; display: inline-grid; place-items: center;
+  font-size: .68rem; font-weight: 800; line-height: 1; }
+.deck.ok { background: #59bf40; color: #0e141b; } .deck.mid { background: #f0b232; color: #0e141b; font-style: italic; font-family: Georgia, serif; }
+.deck.no { background: #5b6672; color: #e6edf3; }
+.deck-t.ok { color: #7bd88f; } .deck-t.mid { color: #f0b232; } .deck-t.no { color: var(--mute); }
 .row .score .lbl { display: none; }
 .row { contain-intrinsic-size: auto 3.5rem; }
 

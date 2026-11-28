@@ -6,8 +6,9 @@ Browse your Heroic Games Launcher library (Epic, GOG and Amazon games, plus side
 - **Wikidata covers the gaps, also free with no API key.** Steam's search only finds games that are currently for sale. For any game it misses, the app asks Wikidata, which finds delisted Steam games (old Football Managers, Rocket League) so they still get their Steam reviews. For games not on Steam at all (Fortnite, Alan Wake 2), Wikidata supplies the Metacritic or OpenCritic critic score, shown as "Critics · OpenCritic".
 - **IGDB extras** (with a free Twitch developer key): better matching, critic scores for more games, how long to beat, play-style and perspective filters, and same-series / similar games from your library.
 - **Genre filter** uses Steam's genre tags.
-- **Sort** by weighted rating, % positive, popularity, critic score, release year or title. The list shows the value you're sorting by; the details panel shows them all.
-- **Filters** for store, installed only, and hiding unrated games.
+- **Sort** by weighted rating, % positive, popularity, critic score, release year, title or **install size** (biggest first: installed games show the exact size Heroic recorded, the rest the size of the game's files on Steam). The list shows the value you're sorting by; the details panel shows them all.
+- **Filters** for store, installed only, hiding unrated games, **Steam Deck compatibility** (Verified / Playable or better / hide Unsupported) and **controller support** (full / full or partial).
+- **Steam Deck badge** on every game Steam has rated: a green ✓ Verified, amber i Playable, grey ⊘ Unsupported; the details pane says it in words, with controller support.
 - **Videos:** Steam trailers and YouTube gameplay videos play right in the details pane.
 - **Launch** installed games straight from the list, through Steam, so a game keeps running when you close this app.
 - **Self-contained:** the app runs in its own window and brings its own Python, so it doesn't need a browser or the system Python. Everything, including your cache, lives in this folder.
@@ -64,7 +65,7 @@ How a title is matched, fastest first:
 3. **Steam's store search**, three titles at a time. Ratings are fetched as matches come in, not after all of them.
 4. **Wikidata**, in a couple of requests, for what Steam's search doesn't find.
 
-Metascores come with Steam's search results, so games matched another way get theirs in a last, background pass.
+Install sizes, Steam Deck compatibility, controller support and most Metascores come from **Steam's product info**, the data the Steam client itself downloads (the same source SteamDB uses). The app asks for it the way the Steam client does, logged in anonymously (no account or key needed), and gets the whole library in a few requests: about 6 seconds for 500 games, refreshed monthly. A game's size is its Windows files in English, without DLC, other languages or shared redistributables, so it's close to what the Epic or GOG version installs, though builds can differ. Metascores product info doesn't have come with Steam's search results, so games matched another way get theirs in a last, background pass.
 
 ## Steam Web API key (optional)
 
@@ -93,7 +94,7 @@ Run `./setup.sh` before adding the shortcut. When you choose **Quit** in the app
 | LT / RT | Page up / down; **hold** for half a second to jump to the top / bottom |
 | Right stick | Up/down: scroll the details pane · ◀ ▶: previous/next video |
 | Right stick click (R3) | Trailer sound on/off |
-| Menu (three lines) | Grouped: the selected game (Steam match, uninstall), filters (store, installed only, hide unrated, play style, perspective), ratings (match unmatched games, refresh), app (settings, about, quit) |
+| Menu (three lines) | Grouped: the selected game (Steam match, uninstall), filters (store, installed only, hide unrated, Steam Deck, controller support, play style, perspective), ratings (match unmatched games, refresh), app (settings, about, quit) |
 
 **Desktop Mode:** Steam's Desktop controller layout turns the buttons into keys, and the app maps them: A = Enter, View = Tab, Y = Space, LB / RB = Ctrl / Alt. But B and Menu both send Escape (the app treats it as Menu), and X opens Steam's on-screen keyboard, which takes focus away from the app. For full controller support, **hold the Menu (three lines) button for a second** to switch Steam to its Gamepad layout, or launch the app through Steam as a Non-Steam Game. On a Deck in Desktop Mode, the app shows a warning bar about this until it sees a real gamepad button. 
 
@@ -165,7 +166,9 @@ The download and install size update as you change things. **Install** is blocke
 
 Installs and uninstalls go into the app's own queue and run **one at a time**: each starts only when the previous one has finished (an install when its download is done, an uninstall when the game is gone). You can queue several, mixing installs and uninstalls; each game's row shows its place (*Queued #2*, *Uninstall queued #3*), and **Menu → Cancel queued …** takes a waiting one out again. A job that fails shows a message with the reason and doesn't hold up the rest. Launching a game waits until the queue is empty, because it closes the background Heroic the queue runs in.
 
-The queue is saved (`queue.json` in the data folder), so quitting the app, or a crash, doesn't lose it: next time the app starts it says *Resuming N queued jobs* and carries on where it stopped. A download Heroic had already started is picked up rather than started again, and an uninstall of a game that's already gone counts as done.
+The queue is saved (`queue.json` in the data folder), so quitting the app, or a crash, doesn't lose it: next time the app starts, the jobs come back paused and it asks whether to carry on (**Resume**, or **Resume paused queue** in the menu later; a paused job can be cancelled from its game's menu). Nothing big starts downloading just because you opened the app. A download Heroic had already started is picked up rather than started again, and an uninstall of a game that's already gone counts as done.
+
+**Settings → Display → GPU drawing**: turn it off to draw the window on the CPU instead of the GPU. It's there to test freezes caused by the graphics driver: it takes effect from the next start (the app offers to quit), and trailers may stutter without it. `--no-gpu` on the command line does the same for one run. The app's log records which was used (`GPU drawing on/off`).
 
 ## Uninstalling games
 

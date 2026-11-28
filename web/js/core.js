@@ -9,9 +9,26 @@ const SORTS = [
   { key: "metascore", label: "Critic score", dir: -1, get: g => g.critic_score ?? g.metascore },   // Metascore, else IGDB critics
   { key: "year", label: "Release year", dir: -1, get: g => g.year },
   { key: "title", label: "Title", dir: 1, get: g => g.title.toLowerCase() },
+  { key: "size", label: "Install size", dir: -1, get: g => gameSize(g)?.bytes ?? null },
 ];
+// Installed: the size Heroic recorded (exact). Otherwise, or if Heroic has none: the size of
+// the game's files on Steam (its Windows build), which is close for the same game elsewhere.
+function gameSize(g) {
+  if (g.installed && g.size) return { bytes: g.size, label: "Installed" };
+  if (g.steam_size) return { bytes: g.steam_size, label: "Size on Steam" };
+  return null;
+}
+// Bytes as "41.9 GB", "774 MB" (the binary units Heroic shows, labelled the familiar way).
+const fmtSize = b => !b ? "?" : b >= 1024 ** 4 ? (b / 1024 ** 4).toFixed(1) + " TB" : b >= 100 * 1024 ** 3 ? Math.round(b / 1024 ** 3) + " GB"
+  : b >= 1024 ** 3 ? (b / 1024 ** 3).toFixed(1) + " GB" : Math.max(1, Math.round(b / 1024 ** 2)) + " MB";
 const STORES = ["All", "Epic", "GOG", "Amazon", "Other"];
-const PHASE_TEXT = { starting: "Reading Heroic library…", matching: "Matching titles on Steam", wikidata: "Looking up the rest on Wikidata", ratings: "Fetching Steam reviews", igdb: "IGDB", metascores: "Fetching Metascores" };
+// Steam Deck compatibility (Steam's product info): 3 Verified, 2 Playable, 1 Unsupported, none: unknown
+const DECK = { 3: { label: "Verified", cls: "ok", icon: "✓" }, 2: { label: "Playable", cls: "mid", icon: "i" }, 1: { label: "Unsupported", cls: "no", icon: "⊘" } };
+const DECK_FILTERS = { "Any": () => true, "Verified": g => g.deck === 3, "Playable or better": g => g.deck >= 2,
+                       "Hide unsupported": g => g.deck !== 1 };
+const PAD_FILTERS = { "Any": () => true, "Full": g => g.controller === "full",
+                      "Full or partial": g => g.controller === "full" || g.controller === "partial" };
+const PHASE_TEXT = { starting: "Reading Heroic library…", matching: "Matching titles on Steam", wikidata: "Looking up the rest on Wikidata", ratings: "Fetching Steam reviews", igdb: "IGDB", metascores: "Fetching Metascores", steaminfo: "Fetching sizes from Steam" };
 // IGDB play styles (game modes) and perspectives, for the filters. Only with an IGDB (Twitch) key.
 const STYLES = { "Any": null, "Single player": "Single player", "Co-op": "Co-operative", "Split screen": "Split screen",
                  "Multiplayer": "Multiplayer", "MMO": "Massively Multiplayer Online (MMO)", "Battle royale": "Battle Royale" };
@@ -21,7 +38,7 @@ const PERSPECTIVES = { "Any": null, "First person": "First person", "Third perso
 // ---------------------------------------------------------------- state
 const S = {
   games: [], view: [], sel: 0, version: -1, progress: {},
-  sortIdx: 0, dir: -1, genre: null, store: "All", installedOnly: false, hideUnrated: false, style: "Any", persp: "Any", trailerSound: false, query: "",
+  sortIdx: 0, dir: -1, genre: null, store: "All", installedOnly: false, hideUnrated: false, style: "Any", persp: "Any", deck: "Any", pad: "Any", trailerSound: false, query: "",
   modal: null,
 };
 const $ = id => document.getElementById(id);
@@ -30,7 +47,9 @@ const els = { list: $("list"), detail: $("detail"), search: $("search"), overlay
 function loadPrefs() {
   try {
     const p = JSON.parse(localStorage.getItem("hr-prefs") || "{}");
-    for (const k of ["sortIdx", "dir", "genre", "store", "installedOnly", "hideUnrated", "style", "persp", "trailerSound"]) if (k in p) S[k] = p[k];
+    for (const k of ["sortIdx", "dir", "genre", "store", "installedOnly", "hideUnrated", "style", "persp", "deck", "pad", "trailerSound"]) if (k in p) S[k] = p[k];
+    if (!(S.deck in DECK_FILTERS)) S.deck = "Any";
+    if (!(S.pad in PAD_FILTERS)) S.pad = "Any";
     if (!(S.style in STYLES)) S.style = "Any";
     if (!(S.persp in PERSPECTIVES)) S.persp = "Any";
     if (!SORTS[S.sortIdx]) S.sortIdx = 0;
@@ -38,8 +57,8 @@ function loadPrefs() {
 }
 function savePrefs() {
   try {
-    const { sortIdx, dir, genre, store, installedOnly, hideUnrated, style, persp, trailerSound } = S;
-    localStorage.setItem("hr-prefs", JSON.stringify({ sortIdx, dir, genre, store, installedOnly, hideUnrated, style, persp, trailerSound }));
+    const { sortIdx, dir, genre, store, installedOnly, hideUnrated, style, persp, deck, pad, trailerSound } = S;
+    localStorage.setItem("hr-prefs", JSON.stringify({ sortIdx, dir, genre, store, installedOnly, hideUnrated, style, persp, deck, pad, trailerSound }));
   } catch (e) { /* ignore */ }
 }
 

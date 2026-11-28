@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import matching
+from . import util
 from . import heroic as heroic_ctl
 from .config import HEROIC_DIRS
 from .logs import log
@@ -24,6 +25,7 @@ def find_heroic_dir(explicit: str | None) -> Path | None:
 def load_library(heroic: Path) -> list[dict]:
     a = heroic_ctl.adapter()
     installed = a.installed_ids(heroic)
+    sizes = a.installed_sizes(heroic)
     games: dict[str, dict] = {}
 
     def add(e, default_runner):
@@ -53,6 +55,9 @@ def load_library(heroic: Path) -> list[dict]:
             "managed": a.manages(runner),                    # installs/uninstalls through this app
             "store_ids": a.store_ids(runner, e),             # for exact lookups (Wikidata, IGDB)
         }
+        g = games[gid]
+        # size on disk (bytes), installed games only: the store's own record, else Heroic's library entry
+        g["size"] = (sizes.get(gid) or util.parse_size((e.get("install") or {}).get("install_size"))) if g["installed"] else None
 
     for e, runner in a.library_entries(heroic):
         add(e, runner)

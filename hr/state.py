@@ -13,6 +13,7 @@ from . import igdb as igdb_api
 from . import library
 from . import matching
 from . import steam_apps
+from . import steam_cm
 from . import ops
 from . import steam as steam_api
 from . import updates
@@ -25,6 +26,9 @@ from .matching import EXTRA_RE
 SEARCH_WORKERS = 3           # Steam store searches at once (they share one back-off on "slow down")
 REVIEW_BLOCK = 40            # while searching, fetch ratings after every this many matches
 EXACT_RECHECK_SECS = 30 * 86400
+STEAM_ITEMS_BATCH = 250      # apps per GetItems request (Steam refuses ~480: the address gets too long)
+STEAM_INFO_REFRESH_SECS = 30 * 86400   # sizes, Deck compatibility… from Steam's product info
+STEAM_INFO_RETRY_SECS = 86400          # after Steam's servers couldn't be reached
 
 
 # ------------------------------------------------------------------- app state
@@ -39,6 +43,7 @@ class State:
         self.cache.setdefault("matches", {})
         self.cache.setdefault("steam", {})
         self.cache.setdefault("tags", {})
+        self.cache.setdefault("steam_info", {})
         self.games: list[dict] = []
         self.heroic: Path | None = None
         self.progress = {"phase": "starting", "done": 0, "total": 0, "message": ""}
@@ -247,11 +252,15 @@ class State:
         if not self.fetch_reviews(now):
             return
 
-        # 4. IGDB details: scores, play styles, series, similar games, lengths, covers…
+        # 4. Steam's product info (its own protocol, hundreds of games a request): install sizes,
+        # Steam Deck compatibility, controller support, Metascores
+        self.sync_steam_info(now)
+
+        # 5. IGDB details: scores, play styles, series, similar games, lengths, covers…
         self.sync_igdb_details(now)
 
-        # 5. Metascores: they come with Steam's search results, so games matched another way
-        # (store ID, app list) get one search each, last, while the list is already usable.
+        # 6. Metascores Steam's product info didn't have: they come with Steam's search results,
+        # so games matched another way (store ID, app list) get one search each, last.
         self.backfill_metascores(now)
         self.set_progress("done", len(self.games), len(self.games))
 
@@ -319,12 +328,12 @@ class State:
 
     def fetch_reviews(self, now: float, quiet: bool = False) -> bool:
         """Steam reviews/tags for matched games not fetched yet (or due their weekly refresh),
-        100 per request. False if Steam was unreachable."""
+        250 per request. False if Steam was unreachable."""
         matches, sdata = self.cache["matches"], self.cache["steam"]
         appids = sorted({m["appid"] for g in self.games if (m := matches.get(g["id"])) and m.get("appid")})
         stale = [a for a in appids if str(a) not in sdata or now - sdata[str(a)].get("t", 0) > STEAM_REFRESH_SECS]
-        for i in range(0, len(stale), 100):
-            batch = stale[i:i + 100]
+        for i in range(0, len(stale), STEAM_ITEMS_BATCH):
+            batch = stale[i:i + STEAM_ITEMS_BATCH]
             if not quiet:
                 self.set_progress("ratings", i, len(stale), "Fetching Steam reviews")
             try:
@@ -354,6 +363,7 @@ class State:
                     "devs": [d.get("name") for d in basic.get("developers", []) if d.get("name")],
                     "year": time.gmtime(int(rel)).tm_year if rel else None,
                     "name": it.get("name", ""),
+                    "movies": steam_api.Steam.trailers(it),
                 }
             for a in batch:  # remember appids Steam returned nothing for
                 sdata.setdefault(str(a), {"t": now, "ok": False})
@@ -363,13 +373,48 @@ class State:
                 self.version += 1    # the list shows the new ratings
         return True
 
+    def sync_steam_info(self, now: float):
+        """Product info for every matched Steam app, in one anonymous Steam session (seconds for a
+        whole library). Kept compact in the cache and refreshed monthly."""
+        info = self.cache["steam_info"]
+        if now - self.cache.get("steam_info_fail_t", 0) < STEAM_INFO_RETRY_SECS:
+            return
+        matches = self.cache["matches"]
+        appids = {m["appid"] for g in self.games if (m := matches.get(g["id"])) and m.get("appid")}
+        appids |= {g["steam_appid"] for g in self.games if g.get("steam_appid")}
+        todo = sorted(a for a in appids if now - (info.get(str(a)) or {}).get("t", 0) > STEAM_INFO_REFRESH_SECS)
+        if not todo:
+            return
+        self.set_progress("steaminfo", 0, len(todo), "Fetching sizes and Steam Deck ratings")
+        try:
+            got = steam_cm.fetch(todo)
+        except Exception as e:                       # Steam's own servers: retried tomorrow
+            log_error("Steam product info failed:", exc=e)
+            self.cache["steam_info_fail_t"] = now
+            self.save()
+            return
+        for a in todo:
+            kv = got.get(a)
+            info[str(a)] = steam_info_entry(kv, now) if kv else {"t": now}
+        # their Metascore saves the one-search-per-game backfill
+        for g in self.games:
+            m = matches.get(g["id"])
+            ms = (info.get(str(m["appid"])) or {}).get("metacritic") if m and m.get("appid") else None
+            if ms and not m.get("metascore"):
+                m["metascore"] = ms
+        self.save()
+        with self.lock:
+            self.version += 1
+
     def backfill_metascores(self, now: float):
         """One Steam search (by the Steam name) for each game matched without searching, to
         pick up its Metascore. Retried monthly for games Steam has none for."""
         matches, sdata = self.cache["matches"], self.cache["steam"]
+        sinfo = self.cache["steam_info"]
+        # (Steam's product info carries the Metascore too: a game it answered for has none)
         todo = [m for g in self.games if (m := matches.get(g["id"])) and m.get("appid") and not m.get("metascore")
                 and m.get("via") in ("store-id", "applist", "heroic") and now - m.get("ms_t", 0) > NOMATCH_RETRY_SECS
-                and (sdata.get(str(m["appid"])) or {}).get("ok")]
+                and (sdata.get(str(m["appid"])) or {}).get("ok") and len(sinfo.get(str(m["appid"])) or {}) <= 1]
         if not todo:
             return
 
@@ -420,25 +465,28 @@ class State:
             return
         try:
             with_appid = [g for g in todo if (matches.get(g["id"]) or {}).get("appid")]
-            for i in range(0, len(with_appid), 200):
-                batch = with_appid[i:i + 200]
+            for i in range(0, len(with_appid), 400):          # (a Steam ID can have two IGDB rows: headroom under 500)
+                batch = with_appid[i:i + 400]
                 self.set_progress("igdb", i, len(todo), "Matching on IGDB")
                 found = igdb.steam_to_igdb([matches[g["id"]]["appid"] for g in batch])
                 for g in batch:
                     a = matches[g["id"]]["appid"]
                     imap[g["id"]] = {"id": found.get(a), "appid": a, "t": now}
             rest = [g for g in todo if g not in with_appid]
-            for k, g in enumerate(rest):
-                self.set_progress("igdb", len(with_appid) + k, len(todo), g["title"])
-                r = igdb.search_name(g["title"])
-                imap[g["id"]] = {"id": r[0] if r else None, "appid": None, "t": now,
-                                 "name": r[1] if r else "", "score": r[2] if r else 0}
+            for k in range(0, len(rest), 50):                   # 10 name searches a request
+                chunk = rest[k:k + 50]
+                self.set_progress("igdb", len(with_appid) + k, len(todo), "Searching IGDB by name")
+                found = igdb.search_names([g["title"] for g in chunk])
+                for g in chunk:
+                    r = found.get(g["title"])
+                    imap[g["id"]] = {"id": r[0] if r else None, "appid": None, "t": now,
+                                     "name": r[1] if r else "", "score": r[2] if r else 0}
             # Steam pages for games Steam search missed, from IGDB's own links
             want = {imap[g["id"]]["id"]: g for g in rest
                     if imap[g["id"]]["id"] and not (matches.get(g["id"]) or {}).get("override")}
             ids = list(want)
-            for i in range(0, len(ids), 200):
-                for gid_igdb, appid in igdb.igdb_to_steam(ids[i:i + 200]).items():
+            for i in range(0, len(ids), 400):
+                for gid_igdb, appid in igdb.igdb_to_steam(ids[i:i + 400]).items():
                     g = want[gid_igdb]
                     m = matches.setdefault(g["id"], {"title": g["title"]})
                     m.update({"appid": appid, "name": imap[g["id"]]["name"], "score": imap[g["id"]]["score"], "via": "igdb"})
@@ -460,8 +508,8 @@ class State:
             return
         igdb = igdb_api.IGDB(*creds)
         try:
-            for i in range(0, len(stale), 200):
-                batch = stale[i:i + 200]
+            for i in range(0, len(stale), 500):
+                batch = stale[i:i + 500]
                 self.set_progress("igdb", i, len(stale), "Fetching IGDB details")
                 got = igdb.details(batch)
                 for gid_igdb in batch:
@@ -506,6 +554,10 @@ class State:
             })
             if not out["steam_name"]:
                 out["steam_name"] = s.get("name", "")
+        sid = g.get("steam_appid") or appid
+        si = self.cache["steam_info"].get(str(sid)) if sid else None
+        if si:
+            out.update({"steam_size": si.get("disk"), "deck": si.get("deck"), "controller": si.get("controller")})
         ig = self._add_igdb(g, out)
         self._pick_critic(out, m.get("critic"), ig)
         out["via"] = m.get("via")
@@ -656,7 +708,10 @@ class State:
         if appid:
             vc = self.cache.setdefault("videos", {})
             e = vc.get(str(appid))
-            if not e or now - e.get("t", 0) > IGDB_REFRESH_SECS:
+            s = self.cache["steam"].get(str(appid)) or {}
+            if "movies" in s:                       # came with the reviews: no request of its own
+                e = {"movies": s["movies"]}
+            elif not e or now - e.get("t", 0) > IGDB_REFRESH_SECS:
                 try:
                     j = self.steam.get("https://store.steampowered.com/api/appdetails",
                                        {"appids": appid, "filters": "movies"})
@@ -714,3 +769,16 @@ class State:
                 "lengths": bool(igdb_api.twitch_credentials()),   # IGDB data (lengths, play styles…) only with a Twitch key
                 "games": [self.game_view(g) for g in self.games],
             }
+
+
+def steam_info_entry(kv: dict, now: float) -> dict:
+    """What we keep from one app's product info."""
+    common = kv.get("common") if isinstance(kv.get("common"), dict) else {}
+    size = steam_cm.install_size(kv) or {}
+    deck = common.get("steam_deck_compatibility") if isinstance(common.get("steam_deck_compatibility"), dict) else {}
+    ms = str(common.get("metacritic_score") or "")
+    out = {"t": now, "disk": size.get("disk"), "download": size.get("download"),
+           "deck": int(deck["category"]) if str(deck.get("category", "")).isdigit() else None,
+           "controller": common.get("controller_support") or None,
+           "metacritic": int(ms) if ms.isdigit() and int(ms) > 0 else None}
+    return {k: v for k, v in out.items() if v is not None}

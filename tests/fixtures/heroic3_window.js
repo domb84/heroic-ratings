@@ -38,7 +38,8 @@ window.api = {
     return new Promise(() => {});        // Heroic only answers when it's finished
   },
   isNative: async () => false,
-  getDMQueueInformation: async () => ({ state: queue.length ? "running" : "idle", elements: queue }),
+  getDMQueueInformation: async () => ({ state: window.dmState || (queue.length ? "running" : "idle"), elements: queue }),
+  resumeCurrentDownload: () => { calls.push(["resumeCurrentDownload"]); window.dmState = null; },
   onProgressUpdate: f => listeners.push(f),
   handleGameStatus: f => listeners.push(f),
 };

@@ -86,7 +86,12 @@ _INSTALL_WITH_JS = r"""
   if (!gameInfo) return 'unknown-game';
   if (gameInfo.is_installed) return 'installed';
   const q = await api.getDMQueueInformation();   // already queued (e.g. a retried request)
-  if ((q.elements || []).some(e => e.params.appName === p.appName)) return 'queued';
+  if ((q.elements || []).some(e => e.params.appName === p.appName)) {
+    // Left in Heroic's saved queue from last time (a crash, power loss): Heroic doesn't
+    // start that queue when run with --no-gui, as we run it, so start it ourselves.
+    if (q.state !== 'running') api.resumeCurrentDownload();
+    return 'queued';
+  }
   if (p.platformToInstall === 'Windows') {
     // Like Heroic's install dialog: its own prefix unless "shared" was chosen, plus the Wine/Proton picked.
     const app = await api.requestAppSettings();
@@ -226,6 +231,25 @@ class Heroic2(HeroicAdapter):
                     ids.add(f"nile:{g['id']}")
         return ids
 
+    def installed_sizes(self, heroic_dir: Path) -> dict[str, int]:
+        sizes: dict[str, int] = {}
+        leg = util.read_json(heroic_dir / "legendaryConfig/legendary/installed.json", {})
+        for app, info in (leg.items() if isinstance(leg, dict) else []):
+            n = util.parse_size(info.get("install_size")) if isinstance(info, dict) else None
+            if n:
+                sizes[f"legendary:{app}"] = n
+        gog = util.read_json(heroic_dir / "gog_store/installed.json", {})
+        for g in (gog.get("installed", []) if isinstance(gog, dict) else []):
+            n = util.parse_size(g.get("install_size")) if isinstance(g, dict) and g.get("appName") else None
+            if n:
+                sizes[f"gog:{g['appName']}"] = n
+        nile = util.read_json(heroic_dir / "nile_config/nile/installed.json", [])
+        for g in (nile if isinstance(nile, list) else []):
+            n = util.parse_size(g.get("size")) if isinstance(g, dict) and g.get("id") else None
+            if n:
+                sizes[f"nile:{g['id']}"] = n
+        return sizes
+
     def store_ids(self, runner: str, entry: dict) -> dict:
         if runner == "legendary":
             m = re.search(r"/(?:product|p)/([a-z0-9][a-z0-9-]*)", str(entry.get("store_url") or
@@ -255,7 +279,7 @@ class Heroic2(HeroicAdapter):
     # -- Heroic's window
     required_api = ("getGameInfo", "getInstallInfo", "requestAppSettings", "requestGameSettings",
                     "getAlternativeWine", "writeConfig", "install", "uninstall", "isNative",
-                    "getDMQueueInformation", "onProgressUpdate", "handleGameStatus")
+                    "getDMQueueInformation", "resumeCurrentDownload", "onProgressUpdate", "handleGameStatus")
     ready_js = "document.readyState === 'complete' && !!window.api && location.protocol !== 'about:'"
 
     def install_options_js(self, runner, app_name, platform):

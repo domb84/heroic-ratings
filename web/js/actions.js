@@ -5,7 +5,7 @@
 function busyJobs() {
   const ds = Object.values(S.downloads);
   return { installing: ds.filter(d => d.active || d.starting || d.finishing || (d.percent != null)).length,
-           uninstalling: ds.filter(d => d.uninstalling).length, queued: ds.filter(d => d.queued).length };
+           uninstalling: ds.filter(d => d.uninstalling).length, queued: ds.filter(d => d.queued && !d.held).length };
 }
 function quit() {
   const b = busyJobs();
@@ -14,7 +14,7 @@ function quit() {
                  b.uninstalling && `${b.uninstalling} uninstall${b.uninstalling > 1 ? "s" : ""} in progress`,
                  b.queued && `${b.queued} more waiting in the queue`].filter(Boolean);
   openModal({ kind: "confirm", yes: "Quit anyway", onYes: reallyQuit,
-    html: `Heroic is still working: ${parts.join(", ")}.<div class="note">Quitting stops ${b.queued && !b.installing && !b.uninstalling ? "the queue" : "it"}. Downloads Heroic has started continue next time Heroic runs; queued jobs carry on next time you open this app.</div>` });
+    html: `Heroic is still working: ${parts.join(", ")}.<div class="note">Quitting stops ${b.queued && !b.installing && !b.uninstalling ? "the queue" : "it"}. Downloads Heroic has started continue next time Heroic runs; next time you open this app, it asks whether to carry on with the queue.</div>` });
 }
 async function reallyQuit() {
   closeModal();
@@ -66,7 +66,6 @@ function launchSelected() {
 // Installing: Heroic's own "install?" prompt is broken (Heroic issue #6053), so the
 // app reads the same options Heroic's install dialog offers (from a hidden Heroic),
 // shows them here, and queues the install with Heroic's own install function.
-const fmtSize = b => !b ? "?" : b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB" : Math.max(1, Math.round(b / 1048576)) + " MB";
 const langName = (() => {
   let dn = null;
   try { dn = new Intl.DisplayNames(["en"], { type: "language" }); } catch {}
@@ -220,6 +219,7 @@ S.downloads = {};
 function downloadText(g, long = false) {
   const d = S.downloads[g.id];
   if (!d) return "";
+  if (d.held) return d.kind === "uninstall" ? "Uninstall paused" : long ? "Install paused · from last time" : "Paused";
   if (d.queued) return d.kind === "uninstall" ? `Uninstall queued #${d.pos}` : `Queued #${d.pos}`;
   if (d.starting) return "Starting…";
   if (d.uninstalling) return "Uninstalling…";
@@ -230,14 +230,26 @@ function downloadText(g, long = false) {
   return ["Downloading " + pct, d.speed ? d.speed.toFixed(1) + " MiB/s" : "", d.eta ? d.eta + " left" : "",
           "keep this app open until it finishes"].filter(Boolean).join(" · ");
 }
+// Jobs saved from last time wait, paused, until the player says to carry on: a big
+// download shouldn't start by itself every time the app opens.
+function askResume(held) {
+  const names = held.slice(0, 3).map(j => `<b>${esc(j.title)}</b>${j.kind === "uninstall" ? " (uninstall)" : ""}`).join(", ")
+    + (held.length > 3 ? ` and ${held.length - 3} more` : "");
+  openModal({ kind: "confirm", yes: "Resume", html: `Carry on with the queue from last time? ${names}
+      <div class="note">Not now leaves ${held.length === 1 ? "it" : "them"} paused: resume from the menu, or cancel ${held.length === 1 ? "it" : "each"} from the game's menu.</div>`,
+    onYes: () => resumeQueue(true) });
+}
+async function resumeQueue(go) {
+  let r;
+  try { r = await api("/api/queue-resume", { resume: go }); } catch { toast("No reply from the app", 3000); return; }
+  if (r.count) toast(go ? `Resuming ${r.count} job${r.count === 1 ? "" : "s"}` : "Queue cleared", 2500);
+  pollDownloads();
+}
 const reportedJobs = new Set();
 async function pollDownloads() {
   let d;
   try { d = await api("/api/downloads", {}); } catch { return; }
-  if (d.resumed && !S.resumedShown) {
-    S.resumedShown = true;
-    toast(`Resuming ${d.resumed} queued job${d.resumed === 1 ? "" : "s"} from last time`, 4000);
-  }
+  if (d.held?.length && !S.heldAsked && !S.modal) { S.heldAsked = true; askResume(d.held); }
   const next = {};
   if (d.running) (d.queue || []).forEach((q, i) => {
     const pr = (d.progress || {})[q.appName] || {};
@@ -248,6 +260,7 @@ async function pollDownloads() {
   // the app's own queue: waiting jobs, and the running one before Heroic reports on it
   for (const j of d.jobs || []) {
     if (j.state === "queued") next[j.id] = { queued: true, kind: j.kind, pos: j.position };
+    else if (j.state === "held") next[j.id] = { queued: true, held: true, kind: j.kind, pos: j.position };
     else if (j.state === "running" && !next[j.id]) next[j.id] = j.kind === "uninstall" ? { uninstalling: true } : { starting: true };
     else if ((j.state === "failed" || j.state === "done") && !reportedJobs.has(j.n)) {
       reportedJobs.add(j.n);
